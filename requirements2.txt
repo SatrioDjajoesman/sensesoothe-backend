@@ -2,16 +2,15 @@
 # Install both:
 #   pip install -r requirements.txt -r requirements2.txt
 #
-# Uses sounddevice (PortAudio bindings) rather than simpleaudio — simpleaudio
-# is unmaintained and segfaults on recent macOS/arm64.
+# pygame is used only for its mixer module (SDL_mixer) — mp3 decode +
+# playback of the two alert sounds in backend/sounds/. It's used rather than
+# simpleaudio (unmaintained, segfaults on recent macOS/arm64) or sounddevice
+# (which only plays raw PCM, not mp3).
 #
-# Version bounds are loose on purpose (not pinned to an exact version) so pip
-# picks whatever release already has a prebuilt wheel for your Python/OS —
-# pinning an exact numpy version has caused pip to fall back to compiling
-# numpy from source on Windows machines without a C compiler installed
-# ("Preparing metadata (pyproject.toml) did not run successfully" / missing
-# cl.exe, gcc, clang, etc.). If you hit that error, it means no wheel exists
-# for your Python version — either upgrade/downgrade Python to a version
-# numpy publishes wheels for, or install Visual Studio Build Tools.
-numpy>=1.26
-sounddevice>=0.4.6
+# Not pinned to an exact version on purpose, so pip picks whichever release
+# already has a prebuilt wheel for your Python/OS — pinning has caused pip to
+# fall back to compiling from source on machines without a C compiler
+# installed. If install still tries to build from source, your Python
+# version is too new/old for a wheel; a more common Python version (3.11 or
+# 3.12) usually has the widest wheel coverage.
+pygame>=2.5

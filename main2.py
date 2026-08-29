@@ -3,9 +3,10 @@ AutismBuds backend (laptop-audio build) — FastAPI server that:
   - accepts a WebSocket connection from the ESP32 wearable (/ws/device),
     which now ONLY sends sensor readings (no Bluetooth/A2DP on the ESP32)
   - runs irregular-heartbeat detection on each incoming reading
-  - plays the alert tone locally on THIS machine's default audio output
+  - plays an alert .mp3 locally on THIS machine's default audio output
     (i.e. through whatever Bluetooth earbuds/speaker the laptop itself is
-    paired to and using) instead of telling the ESP32 to play it
+    paired to and using) instead of telling the ESP32 to play it — which
+    sound plays is controlled by the "sound_mode" setting (see below)
   - broadcasts live state to any number of dashboard browsers (/ws/dashboard)
   - exposes the same small REST API for history/stats/alerts/settings/CSV export
 
@@ -14,7 +15,15 @@ pair the earbuds with the laptop the normal OS way instead, and run this.
 The dashboard itself lives in ../frontend/sensesooth (Next.js) and talks to this
 server cross-origin (its own dev/prod server on a different port), hence CORS below.
 
-Extra dependency vs. main.py:  numpy, sounddevice  (see requirements2.txt)
+Alert sounds: drop two mp3 files in backend/sounds/ named exactly
+"sound.mp3" (Sound 1) and "sound2.mp3" (Sound 2). Which one plays on a given
+alert is controlled by Settings.sound_mode:
+  - "sound1"      always play sound.mp3
+  - "sound2"      always play sound2.mp3
+  - "random"      pick one at random on each alert
+  - "alternating" flip between the two on every new alert
+
+Extra dependency vs. main.py:  pygame (mp3 decode + playback)  (see requirements2.txt)
 
 Run with:  uvicorn main2:app --reload --host 0.0.0.0 --port 8000
 """
@@ -22,13 +31,13 @@ Run with:  uvicorn main2:app --reload --host 0.0.0.0 --port 8000
 import csv
 import io
 import logging
-import threading
+import random
 import time
 from collections import deque
-from typing import Optional
+from pathlib import Path
+from typing import Literal, Optional
 
-import numpy as np
-import sounddevice as sd
+import pygame
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -52,12 +61,16 @@ app.add_middleware(
 # Config / tunable thresholds (live-editable via POST /api/settings)
 # ---------------------------------------------------------------------------
 
+SoundMode = Literal["sound1", "sound2", "random", "alternating"]
+
+
 class Settings(BaseModel):
     low_bpm: float = 50.0          # below this = irregular (bradycardia-ish)
     high_bpm: float = 120.0        # above this = irregular (tachycardia-ish)
     confirm_readings: int = 3      # consecutive out-of-band readings to flag irregular
     clear_readings: int = 3        # consecutive in-band readings to clear irregular
-    alert_max_seconds: float = 8.0  # hard cap on how long the alert tone plays
+    alert_max_seconds: float = 8.0  # hard cap on how long the alert sound plays
+    sound_mode: SoundMode = "alternating"  # which mp3 plays on each alert
 
 
 settings = Settings()
@@ -117,56 +130,69 @@ def public_state() -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Local alert audio — plays through the laptop's current default output
-# device. Pair your Bluetooth earbuds/speaker with the laptop the normal OS
-# way and make sure they're selected as the output device; this just plays
-# a tone through whatever that is.
+# Local alert audio — plays an mp3 through the laptop's current default
+# output device. Pair your Bluetooth earbuds/speaker with the laptop the
+# normal OS way and make sure they're selected as the output device; this
+# just plays through whatever that is.
 # ---------------------------------------------------------------------------
 
-TONE_HZ = 880.0
-SAMPLE_RATE = 44100
-TONE_CHUNK_SECONDS = 0.5
-TONE_VOLUME = 0.5  # 0.0-1.0
+SOUNDS_DIR = Path(__file__).resolve().parent / "sounds"
+SOUND_FILES: dict[str, Path] = {
+    "sound1": SOUNDS_DIR / "sound.mp3",
+    "sound2": SOUNDS_DIR / "sound2.mp3",
+}
+
+pygame.mixer.init()
+
+# Which sound "alternating" mode plays next; flips every time it's used.
+_next_alternating_key = "sound1"
 
 
-def _make_tone(duration_s: float, freq: float, volume: float) -> np.ndarray:
-    t = np.linspace(0, duration_s, int(SAMPLE_RATE * duration_s), False)
-    tone = np.sin(freq * t * 2 * np.pi) * volume
-    return tone.astype(np.float32)
+def _pick_sound_key() -> str:
+    """Decide which sound file to play for a newly-starting alert, per the
+    current sound_mode setting."""
+    global _next_alternating_key
 
+    mode = settings.sound_mode
+    if mode == "sound1" or mode == "sound2":
+        return mode
+    if mode == "random":
+        return random.choice(["sound1", "sound2"])
 
-_TONE_BUFFER = _make_tone(TONE_CHUNK_SECONDS, TONE_HZ, TONE_VOLUME)
+    # "alternating"
+    key = _next_alternating_key
+    _next_alternating_key = "sound2" if key == "sound1" else "sound1"
+    return key
 
 
 class AlertPlayer:
-    """Loops a short tone on a background thread (via sounddevice/PortAudio,
-    through this machine's current default output device) until stop() is
-    called."""
+    """Loops one mp3 (via pygame.mixer.music) through this machine's current
+    default output device until stop() is called."""
 
     def __init__(self):
-        self._thread: Optional[threading.Thread] = None
-        self._stop_event = threading.Event()
+        self._playing_key: Optional[str] = None
 
-    def start(self):
-        if self._thread is not None and self._thread.is_alive():
-            return  # already playing
-        self._stop_event.clear()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
-        logger.info("alert audio: started (local playback)")
-
-    def stop(self):
-        self._stop_event.set()
-        sd.stop()  # interrupt any in-progress chunk immediately
-        logger.info("alert audio: stopped")
-
-    def _loop(self):
+    def start(self, key: str):
+        path = SOUND_FILES.get(key)
+        if path is None or not path.exists():
+            logger.warning(
+                "alert audio: %s not found (expected %s) — drop your mp3 files in backend/sounds/",
+                key, path,
+            )
+            return
         try:
-            while not self._stop_event.is_set():
-                sd.play(_TONE_BUFFER, SAMPLE_RATE)
-                sd.wait()
+            pygame.mixer.music.load(str(path))
+            pygame.mixer.music.play(loops=-1)  # loop until stop() — alert_max_seconds caps how long
+            self._playing_key = key
+            logger.info("alert audio: started (%s -> %s)", key, path.name)
         except Exception:
             logger.exception("alert audio playback failed")
+
+    def stop(self):
+        if self._playing_key is not None:
+            pygame.mixer.music.stop()
+            logger.info("alert audio: stopped")
+            self._playing_key = None
 
 
 alert_player = AlertPlayer()
@@ -206,7 +232,7 @@ async def evaluate_reading(reading: dict):
 
 
 def update_alert(now: float, bpm: float):
-    """Start/stop the local alert tone based on current status, and log events."""
+    """Start/stop the local alert sound based on current status, and log events."""
     should_sound = state["status"] == "irregular"
 
     if should_sound and not state["sound_on"]:
@@ -214,7 +240,7 @@ def update_alert(now: float, bpm: float):
         state["alert_started_at"] = now
         alert_log.append({"start_ts": now, "end_ts": None, "reason": "bpm_out_of_band", "peak_bpm": bpm})
         state["current_alert"] = len(alert_log) - 1
-        alert_player.start()
+        alert_player.start(_pick_sound_key())
 
     elif state["sound_on"]:
         timed_out = state["alert_started_at"] is not None and (now - state["alert_started_at"]) >= settings.alert_max_seconds
@@ -325,8 +351,8 @@ def post_settings(new_settings: Settings):
 
 @app.post("/api/test-alert")
 async def test_alert():
-    """Manually trigger the local alert tone for demo purposes, independent of real readings."""
-    alert_player.start()
+    """Manually trigger the local alert sound for demo purposes, independent of real readings."""
+    alert_player.start(_pick_sound_key())
     state["sound_on"] = True
     state["alert_started_at"] = time.time()
     await manager.broadcast_dashboards(public_state())
@@ -335,7 +361,7 @@ async def test_alert():
 
 @app.post("/api/test-alert-stop")
 async def test_alert_stop():
-    """Manually stop the local alert tone (in case a demo test-alert needs cutting short)."""
+    """Manually stop the local alert sound (in case a demo test-alert needs cutting short)."""
     alert_player.stop()
     state["sound_on"] = False
     state["alert_started_at"] = None
