@@ -14,6 +14,7 @@ Run with:  uvicorn main:app --reload --host 0.0.0.0 --port 8000
 
 import csv
 import io
+import logging
 import time
 from collections import deque
 from typing import Optional
@@ -22,6 +23,9 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+
+logger = logging.getLogger("autismbuds")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(message)s", datefmt="%H:%M:%S")
 
 app = FastAPI(title="AutismBuds Backend")
 
@@ -164,8 +168,11 @@ async def send_to_device(payload: dict):
     if manager.device is not None:
         try:
             await manager.device.send_json(payload)
+            logger.info("-> ESP32: %s", payload)
         except Exception:
             manager.device = None
+    else:
+        logger.info("-> ESP32: %s (skipped, no device connected)", payload)
 
 
 # ---------------------------------------------------------------------------
@@ -177,13 +184,19 @@ async def ws_device(websocket: WebSocket):
     await websocket.accept()
     manager.device = websocket
     state["device_connected"] = True
+    client = f"{websocket.client.host}:{websocket.client.port}" if websocket.client else "unknown"
+    logger.info("ESP32 connected (%s)", client)
     try:
         while True:
             data = await websocket.receive_json()
+            logger.info(
+                "reading: bpm=%s finger_detected=%s ir=%s",
+                data.get("bpm"), data.get("finger_detected"), data.get("ir"),
+            )
             await evaluate_reading(data)
             await manager.broadcast_dashboards(public_state())
     except WebSocketDisconnect:
-        pass
+        logger.info("ESP32 disconnected (%s)", client)
     finally:
         if manager.device is websocket:
             manager.device = None

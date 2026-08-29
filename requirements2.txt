@@ -1,0 +1,8 @@
+# Extra dependencies for main2.py (laptop-audio build) on top of requirements.txt.
+# Install both:
+#   pip install -r requirements.txt -r requirements2.txt
+#
+# Uses sounddevice (PortAudio bindings) rather than simpleaudio — simpleaudio
+# is unmaintained and segfaults on recent macOS/arm64.
+numpy==2.1.3
+sounddevice==0.5.1
