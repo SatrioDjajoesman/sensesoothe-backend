@@ -16,9 +16,9 @@ The dashboard itself lives in ../frontend/sensesooth (Next.js) and talks to this
 server cross-origin (its own dev/prod server on a different port), hence CORS below.
 
 Alert sounds: drop two mp3 files in backend/sounds/ named exactly
-"sound.mp3" (Sound 1) and "sound2.mp3" (Sound 2). Which one plays on a given
+"sound1.mp3" (Sound 1) and "sound2.mp3" (Sound 2). Which one plays on a given
 alert is controlled by Settings.sound_mode:
-  - "sound1"      always play sound.mp3
+  - "sound1"      always play sound1.mp3
   - "sound2"      always play sound2.mp3
   - "random"      pick one at random on each alert
   - "alternating" flip between the two on every new alert
@@ -138,7 +138,7 @@ def public_state() -> dict:
 
 SOUNDS_DIR = Path(__file__).resolve().parent / "sounds"
 SOUND_FILES: dict[str, Path] = {
-    "sound1": SOUNDS_DIR / "sound.mp3",
+    "sound1": SOUNDS_DIR / "sound1.mp3",
     "sound2": SOUNDS_DIR / "sound2.mp3",
 }
 
