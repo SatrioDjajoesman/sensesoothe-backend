@@ -4,5 +4,14 @@
 #
 # Uses sounddevice (PortAudio bindings) rather than simpleaudio — simpleaudio
 # is unmaintained and segfaults on recent macOS/arm64.
-numpy==2.1.3
-sounddevice==0.5.1
+#
+# Version bounds are loose on purpose (not pinned to an exact version) so pip
+# picks whatever release already has a prebuilt wheel for your Python/OS —
+# pinning an exact numpy version has caused pip to fall back to compiling
+# numpy from source on Windows machines without a C compiler installed
+# ("Preparing metadata (pyproject.toml) did not run successfully" / missing
+# cl.exe, gcc, clang, etc.). If you hit that error, it means no wheel exists
+# for your Python version — either upgrade/downgrade Python to a version
+# numpy publishes wheels for, or install Visual Studio Build Tools.
+numpy>=1.26
+sounddevice>=0.4.6
